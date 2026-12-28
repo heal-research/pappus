@@ -393,18 +393,45 @@ namespace trig {
     template<eve::floating_value T>
     auto get_quadrant(T a)
     {
-        if constexpr (eve::value<T>) {
+        if constexpr (eve::scalar_value<T>) {
+            // Reduce in long double precision: fmod in the argument's own
+            // precision loses the reduced value for large |a| -- for
+            // float arguments of magnitude ~1e6..5e7 the rounded float
+            // two_pi constant alone shifts the remainder by up to
+            // ~|a| * ulp(2*pi) / (2*pi) radians, which can select the
+            // wrong quadrant and make sin()/cos() return an enclosure
+            // that misses the true value. The long double two_pi constant
+            // is accurate enough that the remainder is reliable for
+            // every float/double argument, and for long double arguments
+            // as well. Non-finite arguments return the sentinel -1, which
+            // no caller treats as a quadrant, so sin()/cos() fall back
+            // to [-1, 1] instead of casting NaN.
+            if (!std::isfinite(a)) return -1;
+            using LD = long double;
+            constexpr LD two_pi_ld = 2.0L * 3.141592653589793238462643383279502884L;
+            auto x = std::fmod(static_cast<LD>(a), two_pi_ld);
+            if (x < LD(0)) x += two_pi_ld;
+            return std::min(static_cast<int>(x / (two_pi_ld / LD(4))), 3);
+        } else {
+            // Packed lanes: reduce float lanes in double precision for
+            // the same reason as the scalar branch above. Double lanes
+            // already reduce in double precision.
+            if constexpr (std::is_same_v<eve::element_type_t<T>, float>) {
+                using D = eve::wide<double, eve::cardinal_t<T>>;
+                auto x = eve::fmod(eve::convert(a, eve::as<double>{}), two_pi_v<D>);
+                x = eve::if_else(x < D(0), x + two_pi_v<D>, x);
+                // x + 2*pi rounds to exactly 2*pi for tiny negative a
+                // (|a| < ulp(2*pi)/2): that is quadrant 3 (just below
+                // 2*pi), not a fifth quadrant; quadrant 4 would make
+                // [a, b] look like it wraps through a critical point.
+                return eve::convert(eve::min(eve::floor(x / half_pi_v<D>), D(3)), eve::as<eve::element_type_t<T>>{});
+            }
             auto x = eve::fmod(a, two_pi_v<T>);
             x = eve::if_else(x < T(0), x + two_pi_v<T>, x);
             // x + 2*pi rounds to exactly 2*pi for tiny negative a (|a| < ulp(2*pi)/2):
             // that is quadrant 3 (just below 2*pi), not a fifth quadrant; quadrant 4
             // would make [a, b] look like it wraps through a critical point.
             return eve::min(eve::floor(x / half_pi_v<T>), T(3));
-        } else {
-            auto x = std::fmod(a, two_pi_v<T>);
-            if (x == T(0)) return 0;
-            if (x < T(0)) x += two_pi_v<T>;
-            return std::min(static_cast<int>(x / half_pi_v<T>), 3);
         }
     }
 
