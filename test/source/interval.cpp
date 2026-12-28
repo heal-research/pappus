@@ -403,6 +403,21 @@ TEST_CASE("trigonometric functions", "[IA]")
         CHECK_IA_APPROX(I(tiny_negative, fp::half_pi).cos(), I(0.0, 1.0));
     }
 
+    SECTION("large float arguments")
+    {
+        // Issue #10: float fmod reduction selected the wrong quadrant for
+        // |a| ~ 1e6..5e7, returning enclosures that missed the true value.
+        // Reference values computed at 60 digits.
+        using IF = pappus::interval<float>;
+        CHECK(IF(42961608.F, 42961612.F).sin().contains(-0.560451569952407F));
+        CHECK(IF(42961608.F, 42961612.F).sin().inf() >= -1.F);
+        CHECK(IF(42961608.F, 42961612.F).sin().sup() <= 1.F);
+        CHECK(IF(6772500.5F, 6772501.F).cos().contains(0.998523575507824F));
+        // Small arguments must stay tight, not fall back to [-1, 1].
+        CHECK(IF(0.5F, 0.5F).sin().inf() > 0.47F);
+        CHECK(IF(0.5F, 0.5F).sin().sup() < 0.49F);
+    }
+
     SECTION("tan")
     {
         CHECK_IA_APPROX(I(0.5).tan(), I(0.54630248984379037, 0.5463024898437906));
