@@ -510,70 +510,19 @@ public:
         }
     }
 
+    // sin/cos/tan: critical points (extrema, poles) are located by a certified
+    // enclosure of 2x/pi, see fp::trig. Scalar and packed lanes share it;
+    // empty lanes give NaN bounds, non-finite or huge arguments the full range.
     interval sin() const requires eve::floating_value<T>
     {
         if constexpr (std::floating_point<T>) {
-            if (is_empty() || is_zero()) return *this;
-            if (is_infinite() || diameter() > fp::two_pi_v<T>) return interval(T(-1), T(1));
-
-            auto [a, b] = bounds();
-            int x = fp::trig::get_quadrant(a);
-            int y = fp::trig::get_quadrant(b);
-
-            const auto D = [](auto v) { return fp::ropd<fp::op_sin>(v); };
-            const auto U = [](auto v) { return fp::ropu<fp::op_sin>(v); };
-
-            if (x == y) {
-                if (diameter() > fp::pi_v<T>) return interval(T(-1), T(1));
-                if (x == 0 || x == 3) return interval(D(a), U(b));
-                if (x == 1 || x == 2) return interval(D(b), U(a));
-            } else {
-                if (x == 3 && y == 0) return interval(D(a), U(b));
-                if (x == 1 && y == 2) return interval(D(b), U(a));
-                if ((x == 0 || x == 3) && (y == 1 || y == 2)) return interval(std::fmin(D(a), D(b)), T(1));
-                if ((x == 1 || x == 2) && (y == 0 || y == 3)) return interval(T(-1), std::fmax(U(a), U(b)));
-            }
-            return interval(T(-1), T(1));
+            if (is_empty()) return *this;
+            auto [lo, hi] = fp::trig::sin_bounds(inf(), sup());
+            return interval(lo, hi);
         } else {
-            auto broad_mask = is_infinite() || (diameter() > fp::two_pi_v<T>);
-            auto empty_mask = is_empty();
-
-            auto [a, b] = bounds();
-            auto qa = fp::trig::get_quadrant(a);
-            auto qb = fp::trig::get_quadrant(b);
-
-            const auto D = [](T v) { return fp::ropd<fp::op_sin>(v); };
-            const auto U = [](T v) { return fp::ropu<fp::op_sin>(v); };
-            auto da = D(a), db = D(b), ua = U(a), ub = U(b);
-
-            auto same_q = qa == qb;
-            auto wide_q = diameter() > fp::pi_v<T>;
-            auto q03a = (qa == T(0)) || (qa == T(3));
-            auto q12b = (qb == T(1)) || (qb == T(2));
-            auto q12a = (qa == T(1)) || (qa == T(2));
-            auto q03b = (qb == T(0)) || (qb == T(3));
-
-            auto same_lo = eve::if_else(wide_q, T(-1), eve::if_else(q03a, da, db));
-            auto same_hi = eve::if_else(wide_q, T(1),  eve::if_else(q03a, ub, ua));
-
-            auto pair30 = (qa == T(3)) && (qb == T(0));
-            auto pair12 = (qa == T(1)) && (qb == T(2));
-            auto cross_rise = q03a && q12b;
-            auto cross_fall = q12a && q03b;
-
-            auto cross_lo = eve::if_else(pair30, da, eve::if_else(pair12, db, eve::if_else(cross_rise, eve::min(da, db), T(-1))));
-            auto cross_hi = eve::if_else(pair30, ub, eve::if_else(pair12, ua, eve::if_else(cross_fall, eve::max(ua, ub), T(1))));
-
-            auto lo = eve::if_else(same_q, same_lo, cross_lo);
-            auto hi = eve::if_else(same_q, same_hi, cross_hi);
-
-            lo = eve::if_else(broad_mask, T(-1), lo);
-            hi = eve::if_else(broad_mask, T(1),  hi);
-            auto nan_val = eve::nan(eve::as<T>{});
-            lo = eve::if_else(empty_mask, nan_val, lo);
-            hi = eve::if_else(empty_mask, nan_val, hi);
-
-            return interval(std::pair<T,T>{lo, hi});
+            auto [lo, hi] = fp::trig::sin_bounds(inf(), sup());
+            auto const nan_val = eve::nan(eve::as<T>{});
+            return interval(std::pair<T,T>{eve::if_else(is_empty(), nan_val, lo), eve::if_else(is_empty(), nan_val, hi)});
         }
     }
 
@@ -581,66 +530,12 @@ public:
     {
         if constexpr (std::floating_point<T>) {
             if (is_empty()) return *this;
-            if (is_infinite() || diameter() > fp::two_pi_v<T>) return interval(T(-1), T(1));
-
-            auto [a, b] = bounds();
-            auto x = fp::trig::get_quadrant(a);
-            auto y = fp::trig::get_quadrant(b);
-
-            const auto D = [](auto v) { return fp::ropd<fp::op_cos>(v); };
-            const auto U = [](auto v) { return fp::ropu<fp::op_cos>(v); };
-
-            if (x == y) {
-                if (diameter() > fp::pi_v<T>) return interval(T(-1), T(1));
-                if (x == 0 || x == 1) return interval(D(b), U(a));
-                if (x == 2 || x == 3) return interval(D(a), U(b));
-            } else {
-                if (x == 2 && y == 3) return interval(D(a), U(b));
-                if (x == 0 && y == 1) return interval(D(b), U(a));
-                if ((x == 2 || x == 3) && (y == 0 || y == 1)) return interval(std::fmin(D(a), D(b)), T(1));
-                if ((x == 0 || x == 1) && (y == 2 || y == 3)) return interval(T(-1), std::fmax(U(a), U(b)));
-            }
-            return interval(T(-1), T(1));
+            auto [lo, hi] = fp::trig::cos_bounds(inf(), sup());
+            return interval(lo, hi);
         } else {
-            auto broad_mask = is_infinite() || (diameter() > fp::two_pi_v<T>);
-            auto empty_mask = is_empty();
-
-            auto [a, b] = bounds();
-            auto qa = fp::trig::get_quadrant(a);
-            auto qb = fp::trig::get_quadrant(b);
-
-            const auto D = [](T v) { return fp::ropd<fp::op_cos>(v); };
-            const auto U = [](T v) { return fp::ropu<fp::op_cos>(v); };
-            auto da = D(a), db = D(b), ua = U(a), ub = U(b);
-
-            auto same_q = qa == qb;
-            auto wide_q = diameter() > fp::pi_v<T>;
-            auto q01a = (qa == T(0)) || (qa == T(1));
-            auto q23b = (qb == T(2)) || (qb == T(3));
-            auto q23a = (qa == T(2)) || (qa == T(3));
-            auto q01b = (qb == T(0)) || (qb == T(1));
-
-            auto same_lo = eve::if_else(wide_q, T(-1), eve::if_else(q01a, db, da));
-            auto same_hi = eve::if_else(wide_q, T(1),  eve::if_else(q01a, ua, ub));
-
-            auto pair23 = (qa == T(2)) && (qb == T(3));
-            auto pair01 = (qa == T(0)) && (qb == T(1));
-            auto cross_rise = q23a && q01b;
-            auto cross_fall = q01a && q23b;
-
-            auto cross_lo = eve::if_else(pair23, da, eve::if_else(pair01, db, eve::if_else(cross_rise, eve::min(da, db), T(-1))));
-            auto cross_hi = eve::if_else(pair23, ub, eve::if_else(pair01, ua, eve::if_else(cross_fall, eve::max(ua, ub), T(1))));
-
-            auto lo = eve::if_else(same_q, same_lo, cross_lo);
-            auto hi = eve::if_else(same_q, same_hi, cross_hi);
-
-            lo = eve::if_else(broad_mask, T(-1), lo);
-            hi = eve::if_else(broad_mask, T(1),  hi);
-            auto nan_val = eve::nan(eve::as<T>{});
-            lo = eve::if_else(empty_mask, nan_val, lo);
-            hi = eve::if_else(empty_mask, nan_val, hi);
-
-            return interval(std::pair<T,T>{lo, hi});
+            auto [lo, hi] = fp::trig::cos_bounds(inf(), sup());
+            auto const nan_val = eve::nan(eve::as<T>{});
+            return interval(std::pair<T,T>{eve::if_else(is_empty(), nan_val, lo), eve::if_else(is_empty(), nan_val, hi)});
         }
     }
 
@@ -648,22 +543,16 @@ public:
     {
         if constexpr (std::floating_point<T>) {
             if (is_empty()) return *this;
-            if (diameter() > fp::pi_v<T>) return interval::infinite();
-
             auto [a, b] = bounds();
-            // See pappus::fp::trig::has_tan_pole's doc comment: replaces a
-            // quadrant-comparison test that was demonstrably wrong for e.g.
-            // [pi/2, pi] (treated as pole-free; tan is actually unbounded
-            // immediately to the right of pi/2 there).
             if (fp::trig::has_tan_pole(a, b)) return interval::infinite();
             return interval(fp::ropd<fp::op_tan>(a), fp::ropu<fp::op_tan>(b));
         } else {
             auto [a, b] = bounds();
-            auto unbounded_mask = (diameter() > fp::pi_v<T>) || fp::trig::has_tan_pole(a, b);
-            auto iv = eve::inf(eve::as<T>{});
+            auto const unbounded_mask = fp::trig::has_tan_pole(a, b);
+            auto const iv = eve::inf(eve::as<T>{});
+            auto const nan_val = eve::nan(eve::as<T>{});
             auto lo = eve::if_else(unbounded_mask, -iv, fp::ropd<fp::op_tan>(a));
             auto hi = eve::if_else(unbounded_mask,  iv, fp::ropu<fp::op_tan>(b));
-            auto nan_val = eve::nan(eve::as<T>{});
             lo = eve::if_else(is_empty(), nan_val, lo);
             hi = eve::if_else(is_empty(), nan_val, hi);
             return interval(std::pair<T,T>{lo, hi});

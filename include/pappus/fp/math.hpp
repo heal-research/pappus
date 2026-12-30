@@ -32,6 +32,7 @@
 #include <concepts>
 #include <limits>
 #include <type_traits>
+#include <utility>
 
 #include <eve/eve.hpp>
 #include <eve/module/core.hpp>
@@ -389,71 +390,120 @@ T widen_hi(T x)
     return eve::if_else(y == -eve::inf(eve::as(y)), eve::valmin(eve::as(y)), y);
 }
 
-namespace trig {
-    template<eve::floating_value T>
-    auto get_quadrant(T a)
+namespace detail {
+
+// 2/pi bracketed by consecutive doubles (verified against 60+ digits of pi):
+//   0x1.45f306dc9c882p-1 < 2/pi < 0x1.45f306dc9c883p-1.
+// Arguments of sin/cos/tan are located on the grid of quarter-turns n*pi/2
+// through t = 2x/pi, bounded outward with directed multiplications (mul_rd
+// is eve's lower/upper decorators, independent of the DIRECTED_ROUNDING
+// build option and of the FPU rounding mode).
+inline constexpr double two_over_pi_lo = 0x1.45f306dc9c882p-1;
+inline constexpr double two_over_pi_hi = 0x1.45f306dc9c883p-1;
+
+// Beyond |t| >= 2^52 doubles no longer resolve integers: report "may contain
+// every critical point" instead of reasoning about the index.
+inline constexpr double crit_exact_limit = 0x1p52;
+
+// Outward bounds [lo, hi] of 2x/pi over x in [a, b] (a <= b); lanes are in the
+// evaluation type C (double for float arguments).
+template<typename C>
+struct crit_range { C lo, hi; };
+
+template<typename C>
+crit_range<C> crit_index_range(C a, C b)
+{
+    C const c_lo(two_over_pi_lo), c_hi(two_over_pi_hi);
+    return { eve::min(mul_rd<true>(a, c_lo),  mul_rd<true>(a, c_hi)),
+             eve::max(mul_rd<false>(b, c_lo), mul_rd<false>(b, c_hi)) };
+}
+
+// May the interval contain a point x with 2x/pi == n for an integer
+// n = residue (mod modulus)? Never answers "no" when the true answer is "yes":
+//   * the smallest n >= lo of that class is residue + modulus*ceil((lo-residue)/modulus);
+//     rounding of lo-residue is monotone and multiples of modulus are
+//     representable, so it can only land on the inclusive side;
+//   * non-finite or unresolvable (|t| >= 2^52) ranges answer "yes".
+template<typename C>
+auto crit_may_contain(crit_range<C> const& r, int residue, int modulus)
+{
+    C const m(modulus), rr(residue);
+    C const n = rr + m * eve::ceil((r.lo - rr) / m);
+    C const limit(crit_exact_limit);
+    auto const resolvable = eve::is_finite(r.lo) && eve::is_finite(r.hi)
+                            && eve::abs(r.lo) < limit && eve::abs(r.hi) < limit;
+    return !resolvable || n <= r.hi;
+}
+
+// Mask computed on the evaluation type, expressed on the argument type.
+template<typename T, typename C, typename M>
+auto crit_mask_as(M m)
+{
+    if constexpr (std::is_same_v<T, C>) return m;
+    else {
+        using E = eve::element_type_t<T>;
+        return eve::convert(eve::if_else(m, C(1), C(0)), eve::as<E>{}) != E(0);
+    }
+}
+
+template<typename T>
+struct crit_query {
+    using C = eval_t<T>;
+    crit_range<C> range;
+
+    crit_query(T a, T b)
     {
-        if constexpr (eve::value<T>) {
-            auto x = eve::fmod(a, two_pi_v<T>);
-            x = eve::if_else(x < T(0), x + two_pi_v<T>, x);
-            // x + 2*pi rounds to exactly 2*pi for tiny negative a (|a| < ulp(2*pi)/2):
-            // that is quadrant 3 (just below 2*pi), not a fifth quadrant; quadrant 4
-            // would make [a, b] look like it wraps through a critical point.
-            return eve::min(eve::floor(x / half_pi_v<T>), T(3));
-        } else {
-            auto x = std::fmod(a, two_pi_v<T>);
-            if (x == T(0)) return 0;
-            if (x < T(0)) x += two_pi_v<T>;
-            return std::min(static_cast<int>(x / half_pi_v<T>), 3);
-        }
+        if constexpr (std::is_same_v<T, C>) range = crit_index_range<C>(a, b);
+        else range = crit_index_range<C>(eve::convert(a, eve::as<double>{}), eve::convert(b, eve::as<double>{}));
     }
 
-    // True iff the closed interval [a, b] (a <= b) contains a tangent
-    // asymptote, i.e. a point of the form (k + 1/2)*pi for some integer k.
-    // Touching a boundary counts as containing it (tan is undefined
-    // there) -- the standard sound-interval-arithmetic convention of
-    // treating a domain-boundary singularity as unsafe to exclude.
-    //
-    // Derivation: k0 is the smallest integer with (k0 + 1/2)*pi >= a; a
-    // pole lies in [a, b] iff that nearest-from-above pole is <= b. This
-    // replaces what were two independent, inconsistent, and (for the
-    // quadrant-comparison one) demonstrably buggy tests -- interval<T>::tan()
-    // used to compare get_quadrant(a) against get_quadrant(b) directly
-    // (wrong for e.g. [pi/2, pi], which it treated as pole-free) while
-    // affine_form<T>::tan()/tan_domain_ok used a separate floor-based test.
-    // All three now share this one derivation.
-    //
-    // Precision caveat: pi_v<T> is itself a rounded constant, so for |a|,
-    // |b| many periods from the origin, k0*pi drifts from the true
-    // multiple of pi the same way std::fmod/std::floor-based reduction
-    // does elsewhere in this file. Not a regression introduced by this
-    // predicate -- an accepted, pre-existing limitation of doing periodic-
-    // domain reduction without extended-precision pi.
+    template<int Residue, int Modulus>
+    auto may_contain() const { return crit_mask_as<T, C>(crit_may_contain(range, Residue, Modulus)); }
+};
+
+} // namespace detail
+
+// Certified enclosure of the critical points of the trigonometric functions.
+// With n = 2x/pi: sin has its maximum at n = 1 (mod 4) and minimum at 3 (mod 4),
+// cos its maximum at 0 (mod 4) and minimum at 2 (mod 4), tan a pole at odd n.
+// Float arguments are promoted to double first (exact). The bounds of n are
+// outward and "may contain" is conservative, so an extremum or pole is only
+// excluded when it provably lies outside [a, b]. The enclosure of the values
+// themselves still relies on the eve kernels plus detail::eve_ulp_margin
+// (empirical, not a formal error bound), and on DIRECTED_ROUNDING being set;
+// without it ropd/ropu are plain round-to-nearest evaluations.
+namespace trig {
+    // Enclosure of sin over the closed interval [a, b] (a <= b). Non-finite
+    // bounds give [-1, 1]; lanes with NaN bounds are unspecified (callers mask).
+    template<eve::floating_value T>
+    std::pair<T, T> sin_bounds(T a, T b)
+    {
+        detail::crit_query<T> const q(a, b);
+        T lo = eve::if_else(q.template may_contain<3, 4>(), T(-1), eve::min(ropd<op_sin>(a), ropd<op_sin>(b)));
+        T hi = eve::if_else(q.template may_contain<1, 4>(), T(1),  eve::max(ropu<op_sin>(a), ropu<op_sin>(b)));
+        return { eve::max(lo, T(-1)), eve::min(hi, T(1)) };
+    }
+
+    template<eve::floating_value T>
+    std::pair<T, T> cos_bounds(T a, T b)
+    {
+        detail::crit_query<T> const q(a, b);
+        T lo = eve::if_else(q.template may_contain<2, 4>(), T(-1), eve::min(ropd<op_cos>(a), ropd<op_cos>(b)));
+        T hi = eve::if_else(q.template may_contain<0, 4>(), T(1),  eve::max(ropu<op_cos>(a), ropu<op_cos>(b)));
+        return { eve::max(lo, T(-1)), eve::min(hi, T(1)) };
+    }
+
+    // True iff the closed interval [a, b] (a <= b) may contain a tangent pole
+    // (k + 1/2)*pi. Touching a boundary counts, as do non-finite or huge
+    // bounds (|2x/pi| >= 2^52): a false "pole" only costs tightness, a false
+    // "no pole" would be unsound. Shared by interval<T>::tan() and
+    // ops::tan_domain_ok / affine_form::tan().
     template<eve::floating_value T>
     auto has_tan_pole(T a, T b)
     {
-        if constexpr (eve::value<T>) {
-            auto const pi = pi_v<T>, half_pi = half_pi_v<T>;
-            auto k0 = eve::ceil(a / pi - T(0.5));
-            auto pole = k0 * pi + half_pi;
-            auto finite_mask = eve::is_finite(a) && eve::is_finite(b) && eve::is_finite(pole);
-            return eve::if_else(finite_mask, pole <= b, eve::true_(eve::as<T>{}));
-        } else {
-            // Non-finite bounds, or a finite `a`/`b` so large that k0*pi
-            // overflows: cannot safely rule out a pole in either case (an
-            // overflowed/non-finite `pole` compared via `<=` can spuriously
-            // read as "false", i.e. "no pole", when the domain is actually
-            // far too wide/extreme to say either way). Default to
-            // conservative true -- a false "contains a pole" only costs
-            // tightness (the caller rejects/treats as unbounded); a false
-            // "no pole" would be a real soundness break.
-            if (!std::isfinite(a) || !std::isfinite(b)) { return true; }
-            auto const pi = pi_v<T>, half_pi = half_pi_v<T>;
-            auto k0 = std::ceil(a / pi - T(0.5));
-            auto pole = k0 * pi + half_pi;
-            if (!std::isfinite(pole)) { return true; }
-            return pole <= b;
-        }
+        auto const m = detail::crit_query<T>(a, b).template may_contain<1, 2>();
+        if constexpr (eve::scalar_value<T>) return static_cast<bool>(m);
+        else return m;
     }
 }
 

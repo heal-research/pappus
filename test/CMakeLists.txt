@@ -45,6 +45,7 @@ add_executable(paptest
     source/benchmarks.cpp
     source/util.cpp
     source/fuzz.cpp
+    source/trig_critical.cpp
 )
 if(PAPPUS_ENABLE_MPFR_SOUNDNESS)
   target_sources(paptest PRIVATE source/soundness.cpp)
